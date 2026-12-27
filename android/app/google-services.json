@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "822144642427",
+    "project_id": "parallel-fa2b0",
+    "storage_bucket": "parallel-fa2b0.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:822144642427:android:ecf27a212b669105c5e1de",
+        "android_client_info": {
+          "package_name": "com.example.parallel"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCR9YIYNhUFG4ocy-yrwy7EVWbwciaxAPY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

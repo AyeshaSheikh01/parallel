@@ -1,0 +1,4 @@
+firebase-functions>=0.5.0
+firebase-admin>=6.6.0
+google-genai>=1.0.0
+pydantic>=2.10.0

@@ -1,0 +1,46 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /users/{userId} {
+      allow read, create, update: if isOwner(userId);
+      allow delete: if false;
+
+      match /decisions/{decisionId} {
+        allow read: if isOwner(userId);
+        // Allow owner to toggle bookmark/status/revisitedCount or delete their own decision,
+        // while protecting server-computed report pointers.
+        allow create: if isOwner(userId);
+        allow update: if isOwner(userId)
+          && !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['current_report_id', 'latest_decision_profile', 'latest_consequence_report']);
+        allow delete: if isOwner(userId);
+
+        match /messages/{messageId} {
+          allow read, delete: if isOwner(userId);
+          // Assistant messages and agent state are written by Cloud Functions (Admin SDK).
+          allow create, update: if false;
+        }
+
+        match /reports/{reportId} {
+          allow read: if isOwner(userId);
+          // Reports are immutable versioned snapshots written only by Cloud Functions.
+          allow create, update, delete: if false;
+        }
+
+        match /execution_logs/{executionId} {
+          allow read: if isOwner(userId);
+          allow create, update, delete: if false;
+        }
+      }
+    }
+  }
+}

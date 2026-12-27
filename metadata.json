@@ -1,0 +1,6 @@
+{
+  "name": "Parallel",
+  "description": "Your future, in parallel. Navigate difficult life decisions by exploring branching possibilities, comparing outcomes, and reaching clarity.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
