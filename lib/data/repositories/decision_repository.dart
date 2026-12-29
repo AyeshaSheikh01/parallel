@@ -71,7 +71,9 @@ class ParallelAppController extends ChangeNotifier {
   bool _isLoading = false;
   bool _showEmptyInsightsDemo = false;
   String? _errorMessage;
+  int _authEpoch = 0;
   final Set<String> _syncedSessionIds = <String>{};
+  final Set<String> _inFlightSessionRequests = <String>{};
 
   int get currentTabIndex => _currentTabIndex;
   List<DecisionSession> get sessions => List.unmodifiable(_sessions);
@@ -93,9 +95,12 @@ class ParallelAppController extends ChangeNotifier {
     if (auth == null) return;
     _authSub = auth.authStateChanges().listen((user) async {
       if (user == null) {
+        _authEpoch++;
         _currentUser = null;
         _sessions = [];
         _syncedSessionIds.clear();
+        _inFlightSessionRequests.clear();
+        _isLoading = false;
         _errorMessage = null;
         notifyListeners();
         return;
@@ -107,21 +112,27 @@ class ParallelAppController extends ChangeNotifier {
   Future<void> _hydrateAuthenticatedUser() async {
     final auth = _authService;
     if (auth == null) return;
+    final epoch = ++_authEpoch;
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
     try {
-      _currentUser = await auth.loadCurrentUserProfile();
+      final profile = await auth.loadCurrentUserProfile();
       final fetched = await _repository.fetchSessions();
+      if (epoch != _authEpoch) return;
+      _currentUser = profile;
       _sessions = fetched;
       _syncedSessionIds
         ..clear()
         ..addAll(fetched.map((s) => s.id));
     } catch (e) {
+      if (epoch != _authEpoch) return;
       _errorMessage = e.toString();
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (epoch == _authEpoch) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -347,10 +358,16 @@ class ParallelAppController extends ChangeNotifier {
       return;
     }
 
+    if (_inFlightSessionRequests.contains(sessionId)) {
+      return;
+    }
+
     _errorMessage = null;
+    final epoch = _authEpoch;
     final reqId = requestId ?? 'req_${DateTime.now().millisecondsSinceEpoch}';
     final deepMode = _currentUser?.preferences.scenarioDepthMode ?? true;
     final isInitialRemoteTurn = !_syncedSessionIds.contains(sessionId);
+    _inFlightSessionRequests.add(sessionId);
 
     try {
       final result = isInitialRemoteTurn
@@ -367,6 +384,7 @@ class ParallelAppController extends ChangeNotifier {
               deepMode: deepMode,
             );
 
+      if (epoch != _authEpoch) return;
       _syncedSessionIds.add(sessionId);
       final reply = ChatMessage(
         id: 'msg_${DateTime.now().millisecondsSinceEpoch}_p',
@@ -376,22 +394,26 @@ class ParallelAppController extends ChangeNotifier {
         suggestedResponses: result.suggestedResponses,
       );
 
-      final updated = session.copyWith(
-        title: result.title.isNotEmpty ? result.title : session.title,
+      final latest = getSessionById(sessionId) ?? session;
+      final updated = latest.copyWith(
+        title: result.title.isNotEmpty ? result.title : latest.title,
         category: result.category,
         status: result.status,
         stage: result.stage,
         scenarios:
-            result.scenarios.isNotEmpty ? result.scenarios : session.scenarios,
-        report: result.report ?? session.report,
+            result.scenarios.isNotEmpty ? result.scenarios : latest.scenarios,
+        report: result.report ?? latest.report,
         updatedAt: DateTime.now(),
-        messages: [...session.messages, reply],
+        messages: [...latest.messages, reply],
       );
       _replaceSession(updated, persist: false);
     } catch (e) {
+      if (epoch != _authEpoch) return;
       _errorMessage = e.toString();
       notifyListeners();
       rethrow;
+    } finally {
+      _inFlightSessionRequests.remove(sessionId);
     }
   }
 
@@ -427,6 +449,7 @@ class ParallelAppController extends ChangeNotifier {
       return;
     }
 
+    final epoch = _authEpoch;
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
@@ -435,6 +458,7 @@ class ParallelAppController extends ChangeNotifier {
         decisionId: sessionId,
         requestId: 'final_${DateTime.now().millisecondsSinceEpoch}',
       );
+      if (epoch != _authEpoch) return;
       final latest = getSessionById(sessionId) ?? session;
       final reply = ChatMessage(
         id: 'msg_${DateTime.now().millisecondsSinceEpoch}_p',
@@ -454,10 +478,13 @@ class ParallelAppController extends ChangeNotifier {
       );
       _replaceSession(updated, persist: false);
     } catch (e) {
+      if (epoch != _authEpoch) return;
       _errorMessage = e.toString();
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (epoch == _authEpoch) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -471,6 +498,7 @@ class ParallelAppController extends ChangeNotifier {
         stage: ConversationStage.finalReport,
         updatedAt: DateTime.now(),
       ),
+      persist: isUsingMockBackend || _syncedSessionIds.contains(sessionId),
     );
   }
 
@@ -483,6 +511,7 @@ class ParallelAppController extends ChangeNotifier {
         stage: ConversationStage.finalReport,
         updatedAt: DateTime.now(),
       ),
+      persist: isUsingMockBackend || _syncedSessionIds.contains(sessionId),
     );
   }
 
@@ -493,19 +522,33 @@ class ParallelAppController extends ChangeNotifier {
       session.copyWith(
         revisitedCount: session.revisitedCount + 1,
       ),
+      persist: isUsingMockBackend || _syncedSessionIds.contains(sessionId),
     );
   }
 
   Future<void> deleteDecision(String sessionId) async {
+    final previous = _sessions;
+    final wasSynced = _syncedSessionIds.contains(sessionId);
     _sessions = _sessions.where((s) => s.id != sessionId).toList();
     _syncedSessionIds.remove(sessionId);
+    _errorMessage = null;
     notifyListeners();
-    if (_repository is LocalMockDecisionRepository || _authService?.currentFirebaseUser != null) {
-      await _repository.deleteSession(sessionId);
+    if (_repository is LocalMockDecisionRepository ||
+        (_authService?.currentFirebaseUser != null && wasSynced)) {
+      try {
+        await _repository.deleteSession(sessionId);
+      } catch (e) {
+        _sessions = previous;
+        if (wasSynced) _syncedSessionIds.add(sessionId);
+        _errorMessage = e.toString();
+        notifyListeners();
+        rethrow;
+      }
     }
   }
 
   Future<void> refreshSessions() async {
+    final epoch = _authEpoch;
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
@@ -514,15 +557,19 @@ class ParallelAppController extends ChangeNotifier {
         await Future<void>.delayed(const Duration(milliseconds: 550));
       }
       final fetched = await _repository.fetchSessions();
+      if (epoch != _authEpoch) return;
       _sessions = fetched;
       _syncedSessionIds
         ..clear()
         ..addAll(fetched.map((s) => s.id));
     } catch (e) {
+      if (epoch != _authEpoch) return;
       _errorMessage = e.toString();
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (epoch == _authEpoch) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -590,13 +637,14 @@ class ParallelAppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void updateProfile({
+  Future<void> updateProfile({
     required String displayName,
     required String email,
     required String roleLabel,
-  }) {
+  }) async {
     final user = _currentUser;
     if (user == null) return;
+    final previous = user;
     final initials = displayName
         .trim()
         .split(' ')
@@ -611,22 +659,42 @@ class ParallelAppController extends ChangeNotifier {
       roleLabel: roleLabel.trim(),
       avatarInitials: initials.isEmpty ? user.avatarInitials : initials,
     );
+    _errorMessage = null;
     _currentUser = updated;
     notifyListeners();
-    _authService?.updateUserProfile(updated);
+    try {
+      await _authService?.updateUserProfile(updated);
+    } catch (e) {
+      _currentUser = previous;
+      _errorMessage = e.toString();
+      notifyListeners();
+      rethrow;
+    }
   }
 
-  void updatePreferences(UserPreferences preferences) {
+  Future<void> updatePreferences(UserPreferences preferences) async {
     final user = _currentUser;
     if (user == null) return;
+    final previous = user;
+    _errorMessage = null;
     _currentUser = user.copyWith(preferences: preferences);
     notifyListeners();
-    _authService?.updatePreferences(preferences);
+    try {
+      await _authService?.updatePreferences(preferences);
+    } catch (e) {
+      _currentUser = previous;
+      _errorMessage = e.toString();
+      notifyListeners();
+      rethrow;
+    }
   }
 
   Future<void> signOut() async {
+    _authEpoch++;
     await _authService?.signOut();
     _currentUser = null;
+    _inFlightSessionRequests.clear();
+    _isLoading = false;
     if (!isUsingMockBackend) {
       _sessions = [];
       _syncedSessionIds.clear();
@@ -635,13 +703,33 @@ class ParallelAppController extends ChangeNotifier {
   }
 
   void _replaceSession(DecisionSession updated, {bool persist = true}) {
+    final previous = getSessionById(updated.id);
     _sessions = _sessions
         .map((item) => item.id == updated.id ? updated : item)
         .toList();
-    if (persist) {
-      _repository.saveSession(updated);
-    }
     notifyListeners();
+    if (persist) {
+      unawaited(_persistSessionUpdate(updated, previous));
+    }
+  }
+
+  Future<void> _persistSessionUpdate(
+    DecisionSession updated,
+    DecisionSession? previous,
+  ) async {
+    final epoch = _authEpoch;
+    try {
+      await _repository.saveSession(updated);
+    } catch (e) {
+      if (epoch != _authEpoch) return;
+      if (previous != null) {
+        _sessions = _sessions
+            .map((item) => item.id == updated.id ? previous : item)
+            .toList();
+      }
+      _errorMessage = e.toString();
+      notifyListeners();
+    }
   }
 
   DecisionCategory _inferCategory(String text) {

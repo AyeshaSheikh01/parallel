@@ -9,6 +9,7 @@ class ParallelTextField extends StatelessWidget {
   final IconData? prefixIcon;
   final Widget? suffixIcon;
   final bool obscureText;
+  final bool readOnly;
   final TextInputType keyboardType;
   final int maxLines;
   final ValueChanged<String>? onChanged;
@@ -23,6 +24,7 @@ class ParallelTextField extends StatelessWidget {
     this.prefixIcon,
     this.suffixIcon,
     this.obscureText = false,
+    this.readOnly = false,
     this.keyboardType = TextInputType.text,
     this.maxLines = 1,
     this.onChanged,
@@ -49,6 +51,7 @@ class ParallelTextField extends StatelessWidget {
         TextFormField(
           controller: controller,
           obscureText: obscureText,
+          readOnly: readOnly,
           keyboardType: keyboardType,
           maxLines: maxLines,
           onChanged: onChanged,

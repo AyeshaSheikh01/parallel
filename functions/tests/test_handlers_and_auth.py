@@ -12,6 +12,7 @@ from app.agents.decision_agent import DecisionAgent
 from app.agents.understanding_agent import UnderstandingAgent
 from app.config import AppConfig
 from app.handlers.decision_handlers import (
+    handle_delete_decision,
     handle_generate_final_report,
     handle_start_decision,
     handle_submit_followup,
@@ -181,3 +182,74 @@ def test_gemini_service_exhausts_retries_on_bad_json(monkeypatch) -> None:
             user_prompt="user",
             response_schema=DecisionProfile,
         )
+
+
+def test_delete_decision_removes_all_subcollections_and_enforces_ownership() -> None:
+    def responder(schema, _sys, _user):
+        if schema is DecisionProfile:
+            return make_sample_profile()
+        if schema is ConsequenceReport:
+            return make_sample_consequence()
+        return make_sample_verdict()
+
+    store = InMemoryDecisionStore()
+    llm = MockStructuredLLMClient(responder)
+    orch = DecisionOrchestrator(
+        store=store,
+        understanding_agent=UnderstandingAgent(llm),
+        consequence_agent=ConsequenceAgent(llm),
+        decision_agent=DecisionAgent(llm),
+    )
+
+    owner_req = _make_callable_req(
+        "user_owner",
+        {
+            "decision_text": "Should I move to Islamabad?",
+            "decision_id": "dec_to_delete",
+            "request_id": "req_1",
+        },
+    )
+    handle_start_decision(owner_req, orchestrator_factory=lambda: orch)  # type: ignore[arg-type]
+
+    assert "dec_to_delete" in store.decisions
+    assert store.messages["dec_to_delete"]
+    assert store.reports["dec_to_delete"]
+    assert store.execution_logs["dec_to_delete"]
+    assert "user_owner:dec_to_delete:req_1" in store.idempotency
+
+    # Unauthenticated rejected
+    with pytest.raises(https_fn.HttpsError) as unauth_exc:
+        handle_delete_decision(
+            _make_callable_req(None, {"decision_id": "dec_to_delete"}),  # type: ignore[arg-type]
+            store_factory=lambda: store,
+        )
+    assert unauth_exc.value.code == https_fn.FunctionsErrorCode.UNAUTHENTICATED
+
+    # Cross-user rejected
+    with pytest.raises(https_fn.HttpsError) as perm_exc:
+        handle_delete_decision(
+            _make_callable_req("user_attacker", {"decision_id": "dec_to_delete"}),  # type: ignore[arg-type]
+            store_factory=lambda: store,
+        )
+    assert perm_exc.value.code == https_fn.FunctionsErrorCode.PERMISSION_DENIED
+    assert "dec_to_delete" in store.decisions
+
+    # Owner deletion succeeds and removes all subcollections
+    res = handle_delete_decision(
+        _make_callable_req("user_owner", {"decision_id": "dec_to_delete"}),  # type: ignore[arg-type]
+        store_factory=lambda: store,
+    )
+    assert res == {"deleted": True, "decision_id": "dec_to_delete"}
+    assert "dec_to_delete" not in store.decisions
+    assert "dec_to_delete" not in store.messages
+    assert "dec_to_delete" not in store.reports
+    assert "dec_to_delete" not in store.execution_logs
+    assert "user_owner:dec_to_delete:req_1" not in store.idempotency
+
+    # Missing decision returns NOT_FOUND
+    with pytest.raises(https_fn.HttpsError) as not_found_exc:
+        handle_delete_decision(
+            _make_callable_req("user_owner", {"decision_id": "dec_to_delete"}),  # type: ignore[arg-type]
+            store_factory=lambda: store,
+        )
+    assert not_found_exc.value.code == https_fn.FunctionsErrorCode.NOT_FOUND

@@ -54,6 +54,7 @@ class ProfileScreen extends StatelessWidget {
               controller: emailCtrl,
               label: 'Email',
               hintText: 'you@example.com',
+              readOnly: !controller.isUsingMockBackend,
             ),
             const SizedBox(height: 12),
             ParallelTextField(
@@ -65,16 +66,30 @@ class ProfileScreen extends StatelessWidget {
             ParallelButton(
               label: 'Save Changes',
               fullWidth: true,
-              onPressed: () {
-                controller.updateProfile(
-                  displayName: nameCtrl.text,
-                  email: emailCtrl.text,
-                  roleLabel: roleCtrl.text,
-                );
-                Navigator.of(ctx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Profile updated locally.')),
-                );
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                final navigator = Navigator.of(ctx);
+                try {
+                  await controller.updateProfile(
+                    displayName: nameCtrl.text,
+                    email: emailCtrl.text,
+                    roleLabel: roleCtrl.text,
+                  );
+                  if (navigator.canPop()) navigator.pop();
+                  messenger.showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        controller.isUsingMockBackend
+                            ? 'Profile updated locally.'
+                            : 'Profile updated.',
+                      ),
+                    ),
+                  );
+                } catch (e) {
+                  messenger.showSnackBar(
+                    SnackBar(content: Text('Could not update profile: $e')),
+                  );
+                }
               },
             ),
           ],
@@ -99,8 +114,28 @@ class ProfileScreen extends StatelessWidget {
                 : _AuthenticatedProfileView(
                     user: user,
                     onEditProfile: () => _showEditProfileSheet(context, user),
-                    onUpdatePreferences: controller.updatePreferences,
-                    onSignOut: controller.signOut,
+                    onUpdatePreferences: (prefs) async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      try {
+                        await controller.updatePreferences(prefs);
+                      } catch (e) {
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text('Could not save preferences: $e'),
+                          ),
+                        );
+                      }
+                    },
+                    onSignOut: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      try {
+                        await controller.signOut();
+                      } catch (e) {
+                        messenger.showSnackBar(
+                          SnackBar(content: Text('Could not sign out: $e')),
+                        );
+                      }
+                    },
                   ),
           ),
         ),
@@ -132,7 +167,7 @@ class _GuestProfileView extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'Create a local profile preview to keep your decision reports, preferences, and scenario comparisons organized.',
+                'Sign in or create an account to keep your decision reports, preferences, and scenario comparisons synced.',
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 20),

@@ -74,7 +74,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Save explored scenarios, track recurring priorities, and revisit decision reports (frontend demo).',
+                      'Save explored scenarios, track recurring priorities, and revisit decision reports.',
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                     const SizedBox(height: 24),

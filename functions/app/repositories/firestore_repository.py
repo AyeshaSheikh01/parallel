@@ -352,3 +352,15 @@ class FirestoreDecisionStore:
             )
 
         return report_id, new_version
+
+    def delete_decision(self, uid: str, decision_id: str) -> None:
+        """Delete a decision document and all its subcollections via Admin SDK."""
+        decision_ref = self._decision_ref(uid, decision_id)
+        for subcollection in ("messages", "reports", "execution_logs", "idempotency"):
+            docs = list(decision_ref.collection(subcollection).stream())
+            for i in range(0, len(docs), 400):
+                batch = self.db.batch()
+                for doc in docs[i : i + 400]:
+                    batch.delete(doc.reference)
+                batch.commit()
+        decision_ref.delete()

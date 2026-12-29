@@ -82,18 +82,26 @@ class FirebaseAuthService {
         profile.displayName != user.displayName) {
       await user.updateDisplayName(profile.displayName);
     }
-    await _firestore.collection('users').doc(user.uid).set(
-      {
-        'uid': user.uid,
-        'display_name': profile.displayName,
-        'email': profile.email,
-        'role_label': profile.roleLabel,
-        'avatar_initials': profile.avatarInitials,
-        'preferences': _preferencesToMap(profile.preferences),
-        'updated_at': FieldValue.serverTimestamp(),
-      },
-      SetOptions(merge: true),
-    );
+    final authEmail = (user.email ?? '').trim();
+    final effectiveEmail = authEmail.isNotEmpty ? authEmail : profile.email.trim();
+    try {
+      await _firestore.collection('users').doc(user.uid).set(
+        {
+          'uid': user.uid,
+          'display_name': profile.displayName,
+          'email': effectiveEmail,
+          'role_label': profile.roleLabel,
+          'avatar_initials': profile.avatarInitials,
+          'preferences': _preferencesToMap(profile.preferences),
+          'updated_at': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+    } on FirebaseException catch (e) {
+      throw AuthException(
+        e.message ?? 'Unable to save your profile right now. Please try again.',
+      );
+    }
   }
 
   Future<void> updatePreferences(UserPreferences preferences) async {

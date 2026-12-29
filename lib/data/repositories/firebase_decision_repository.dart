@@ -24,8 +24,14 @@ class OrchestratorTurnResult {
   final ConversationStage stage;
   final String assistantMessage;
   final List<String> suggestedResponses;
+  final List<String> clarificationQuestions;
+  final String? currentVerdict;
+  final String? reportId;
+  final int? reportVersion;
   final List<ScenarioPath> scenarios;
   final DecisionReport? report;
+  final List<String> agentsExecuted;
+  final bool idempotentReplay;
 
   const OrchestratorTurnResult({
     required this.decisionId,
@@ -35,8 +41,14 @@ class OrchestratorTurnResult {
     required this.stage,
     required this.assistantMessage,
     required this.suggestedResponses,
+    this.clarificationQuestions = const [],
+    this.currentVerdict,
+    this.reportId,
+    this.reportVersion,
     required this.scenarios,
     this.report,
+    this.agentsExecuted = const [],
+    this.idempotentReplay = false,
   });
 }
 
@@ -81,15 +93,23 @@ class FirebaseDecisionRepository implements DecisionRepository {
           .orderBy('updated_at', descending: true)
           .get();
 
+      final docs = snapshot.docs;
       final sessions = <DecisionSession>[];
-      for (final doc in snapshot.docs) {
-        final messagesSnap = await doc.reference
-            .collection('messages')
-            .orderBy('created_at_ms')
-            .get();
-
-        final messages = messagesSnap.docs.map(_mapMessage).toList();
-        sessions.add(_mapDecisionDoc(doc.id, doc.data(), messages));
+      const batchSize = 5;
+      for (var i = 0; i < docs.length; i += batchSize) {
+        final end = (i + batchSize < docs.length) ? i + batchSize : docs.length;
+        final chunk = docs.sublist(i, end);
+        final batchSessions = await Future.wait(
+          chunk.map((doc) async {
+            final messagesSnap = await doc.reference
+                .collection('messages')
+                .orderBy('created_at_ms')
+                .get();
+            final messages = messagesSnap.docs.map(_mapMessage).toList();
+            return mapDecisionDoc(doc.id, doc.data(), messages);
+          }),
+        );
+        sessions.addAll(batchSessions);
       }
       return sessions;
     } on FirebaseException catch (e) {
@@ -102,14 +122,11 @@ class FirebaseDecisionRepository implements DecisionRepository {
 
   @override
   Future<DecisionSession> saveSession(DecisionSession session) async {
-    final uid = _auth.currentUser?.uid;
-    if (uid == null || uid.isEmpty) return session;
+    final uid = _requireUid();
 
     try {
       await _decisionsCol(uid).doc(session.id).set(
         {
-          'decision_id': session.id,
-          'owner_uid': uid,
           'title': session.title,
           'prompt_summary': session.promptSummary,
           'decision_category': session.category.name,
@@ -132,20 +149,21 @@ class FirebaseDecisionRepository implements DecisionRepository {
 
   @override
   Future<void> deleteSession(String id) async {
-    final uid = _requireUid();
+    _requireUid();
     try {
-      final docRef = _decisionsCol(uid).doc(id);
-      final msgs = await docRef.collection('messages').get();
-      final batch = _firestore.batch();
-      for (final m in msgs.docs) {
-        batch.delete(m.reference);
-      }
-      batch.delete(docRef);
-      await batch.commit();
-    } on FirebaseException catch (e) {
+      final callable = _functions.httpsCallable(
+        'delete_decision',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 60)),
+      );
+      await callable.call<Map<String, dynamic>>({'decision_id': id});
+    } on FirebaseFunctionsException catch (e) {
       throw BackendException(
         e.message ?? 'Unable to delete decision session.',
         code: e.code,
+      );
+    } catch (e) {
+      throw BackendException(
+        'Unexpected error while deleting decision session: $e',
       );
     }
   }
@@ -211,7 +229,7 @@ class FirebaseDecisionRepository implements DecisionRepository {
       );
       final response = await callable.call<Map<String, dynamic>>(payload);
       final data = Map<String, dynamic>.from(response.data);
-      return _mapOrchestratorResponse(data);
+      return mapOrchestratorResponse(data);
     } on FirebaseFunctionsException catch (e) {
       throw BackendException(
         e.message ?? 'Unable to reach Parallel AI service.',
@@ -224,7 +242,7 @@ class FirebaseDecisionRepository implements DecisionRepository {
     }
   }
 
-  static OrchestratorTurnResult _mapOrchestratorResponse(
+  static OrchestratorTurnResult mapOrchestratorResponse(
     Map<String, dynamic> data,
   ) {
     final scenariosRaw = (data['scenarios'] as List<dynamic>?) ?? const [];
@@ -235,7 +253,7 @@ class FirebaseDecisionRepository implements DecisionRepository {
 
     final reportRaw = data['report'];
     final report = reportRaw is Map
-        ? _mapReport(Map<String, dynamic>.from(reportRaw))
+        ? mapReport(Map<String, dynamic>.from(reportRaw))
         : null;
 
     return OrchestratorTurnResult(
@@ -246,12 +264,18 @@ class FirebaseDecisionRepository implements DecisionRepository {
       stage: _parseStage(data['stage'] as String?),
       assistantMessage: data['assistant_message'] as String? ?? '',
       suggestedResponses: _stringList(data['suggested_responses']),
+      clarificationQuestions: _stringList(data['clarification_questions']),
+      currentVerdict: data['current_verdict'] as String?,
+      reportId: data['report_id'] as String?,
+      reportVersion: (data['report_version'] as num?)?.toInt(),
       scenarios: scenarios,
       report: report,
+      agentsExecuted: _stringList(data['agents_executed']),
+      idempotentReplay: data['idempotent_replay'] as bool? ?? false,
     );
   }
 
-  static DecisionSession _mapDecisionDoc(
+  static DecisionSession mapDecisionDoc(
     String id,
     Map<String, dynamic> data,
     List<ChatMessage> messages,
@@ -264,8 +288,13 @@ class FirebaseDecisionRepository implements DecisionRepository {
 
     final reportRaw = data['latest_report'];
     final report = reportRaw is Map
-        ? _mapReport(Map<String, dynamic>.from(reportRaw))
+        ? mapReport(Map<String, dynamic>.from(reportRaw))
         : null;
+
+    final updatedAt = parseTimestamp(data['updated_at']);
+    final createdAt = data['created_at'] != null
+        ? parseTimestamp(data['created_at'], fallback: updatedAt)
+        : updatedAt;
 
     return DecisionSession(
       id: id,
@@ -274,8 +303,8 @@ class FirebaseDecisionRepository implements DecisionRepository {
           data['original_input'] as String? ??
           '',
       category: _parseCategory(data['decision_category'] as String?),
-      createdAt: _parseTimestamp(data['created_at']),
-      updatedAt: _parseTimestamp(data['updated_at']),
+      createdAt: createdAt,
+      updatedAt: updatedAt,
       status: _parseStatus(data['status'] as String?),
       stage: _parseStage(data['stage'] as String?),
       messages: messages,
@@ -291,10 +320,9 @@ class FirebaseDecisionRepository implements DecisionRepository {
   ) {
     final data = doc.data();
     final senderStr = data['sender'] as String? ?? 'parallel';
-    final ms = (data['created_at_ms'] as num?)?.toInt();
-    final timestamp = ms != null
-        ? DateTime.fromMillisecondsSinceEpoch(ms)
-        : _parseTimestamp(data['created_at']);
+    final timestamp = data['created_at_ms'] != null
+        ? parseTimestamp(data['created_at_ms'])
+        : parseTimestamp(data['created_at']);
 
     return ChatMessage(
       id: doc.id,
@@ -325,7 +353,7 @@ class FirebaseDecisionRepository implements DecisionRepository {
     );
   }
 
-  static DecisionReport _mapReport(Map<String, dynamic> map) {
+  static DecisionReport mapReport(Map<String, dynamic> map) {
     return DecisionReport(
       decisionSummary: map['decision_summary'] as String? ?? '',
       optionsExplored: _stringList(map['options_explored']),
@@ -334,6 +362,9 @@ class FirebaseDecisionRepository implements DecisionRepository {
       bestFitRationale: map['best_fit_rationale'] as String? ?? '',
       keyRisks: _stringList(map['key_risks']),
       nextSteps: _stringList(map['next_steps']),
+      verdict: map['verdict'] as String? ?? '',
+      confidenceLevel: map['confidence_level'] as String? ?? '',
+      remainingUncertainties: _stringList(map['remaining_uncertainties']),
     );
   }
 
@@ -342,12 +373,18 @@ class FirebaseDecisionRepository implements DecisionRepository {
     return value.map((e) => e.toString()).toList();
   }
 
-  static DateTime _parseTimestamp(dynamic value) {
+  static DateTime parseTimestamp(dynamic value, {DateTime? fallback}) {
     if (value is Timestamp) return value.toDate();
-    if (value is String) {
-      return DateTime.tryParse(value) ?? DateTime.now();
+    if (value is num) {
+      return DateTime.fromMillisecondsSinceEpoch(value.toInt(), isUtc: true)
+          .toLocal();
     }
-    return DateTime.now();
+    if (value is String) {
+      return DateTime.tryParse(value) ??
+          fallback ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    }
+    return fallback ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
   }
 
   static DecisionCategory _parseCategory(String? value) {

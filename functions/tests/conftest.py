@@ -216,6 +216,15 @@ class InMemoryDecisionStore:
 
         return report_id, rec.report_version
 
+    def delete_decision(self, uid: str, decision_id: str) -> None:
+        self.decisions.pop(decision_id, None)
+        self.messages.pop(decision_id, None)
+        self.reports.pop(decision_id, None)
+        self.execution_logs.pop(decision_id, None)
+        prefix = f"{uid}:{decision_id}:"
+        for key in [k for k in self.idempotency if k.startswith(prefix)]:
+            del self.idempotency[key]
+
 
 def make_sample_profile(
     *,

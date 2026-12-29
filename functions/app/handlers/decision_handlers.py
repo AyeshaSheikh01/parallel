@@ -14,12 +14,16 @@ from app.agents.understanding_agent import UnderstandingAgent
 from app.config import AppConfig
 from app.models.api_schemas import (
     CreateDecisionRequest,
+    DeleteDecisionRequest,
     FinalReportRequest,
     FollowUpRequest,
 )
 from app.orchestrator.decision_orchestrator import DecisionOrchestrator
 from app.repositories.firestore_repository import DecisionStore, FirestoreDecisionStore
-from app.services.auth_service import authenticate_callable_request
+from app.services.auth_service import (
+    assert_decision_ownership,
+    authenticate_callable_request,
+)
 from app.services.gemini_service import (
     GeminiInvalidResponseError,
     GeminiRateLimitError,
@@ -160,5 +164,25 @@ def handle_generate_final_report(
             request_id=payload.request_id,
         )
         return result.model_dump()
+
+    return _execute_safely(_run)
+
+
+def handle_delete_decision(
+    req: https_fn.CallableRequest[Any],
+    *,
+    store_factory: Callable[[], Any] = FirestoreDecisionStore,
+) -> Dict[str, Any]:
+    user = authenticate_callable_request(req)
+
+    def _run() -> Dict[str, Any]:
+        payload = DeleteDecisionRequest.model_validate(req.data or {})
+        store = store_factory()
+        existing = store.get_decision(user.uid, payload.decision_id)
+        if existing is None:
+            raise LookupError(f"Decision '{payload.decision_id}' was not found.")
+        assert_decision_ownership(user.uid, existing.owner_uid)
+        store.delete_decision(user.uid, payload.decision_id)
+        return {"deleted": True, "decision_id": payload.decision_id}
 
     return _execute_safely(_run)

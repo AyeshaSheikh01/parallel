@@ -32,6 +32,12 @@ class FinalReportRequest(BaseModel):
     request_id: Optional[str] = Field(default=None, max_length=128)
 
 
+class DeleteDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision_id: str = Field(min_length=1, max_length=128)
+
+
 class ScenarioPathDTO(BaseModel):
     """Matches Flutter ScenarioPath fields so existing UI renders seamlessly."""
 

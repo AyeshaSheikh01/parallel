@@ -40,6 +40,9 @@ class DecisionReport {
   final String bestFitRationale;
   final List<String> keyRisks;
   final List<String> nextSteps;
+  final String verdict;
+  final String confidenceLevel;
+  final List<String> remainingUncertainties;
 
   const DecisionReport({
     required this.decisionSummary,
@@ -49,5 +52,8 @@ class DecisionReport {
     required this.bestFitRationale,
     required this.keyRisks,
     required this.nextSteps,
+    this.verdict = '',
+    this.confidenceLevel = '',
+    this.remainingUncertainties = const [],
   });
 }

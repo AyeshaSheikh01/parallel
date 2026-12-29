@@ -10,6 +10,7 @@ from firebase_functions import https_fn, options
 
 from app.config import AppConfig, GEMINI_API_KEY_SECRET, configure_logging
 from app.handlers.decision_handlers import (
+    handle_delete_decision,
     handle_generate_final_report,
     handle_start_decision,
     handle_submit_followup,
@@ -58,6 +59,16 @@ def submit_followup(req: https_fn.CallableRequest[Any]) -> dict[str, Any]:
 def generate_final_report(req: https_fn.CallableRequest[Any]) -> dict[str, Any]:
     """Synthesize and persist a Stage 3 final decision report."""
     return handle_generate_final_report(req)
+
+
+@https_fn.on_call(
+    timeout_sec=60,
+    memory=options.MemoryOption.MB_256,
+    enforce_app_check=_CONFIG.enforce_app_check,
+)
+def delete_decision(req: https_fn.CallableRequest[Any]) -> dict[str, Any]:
+    """Delete an owned decision and all server-managed subcollections."""
+    return handle_delete_decision(req)
 
 
 @https_fn.on_request()
